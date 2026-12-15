@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import email.message
 import http.server
+import io
 import json
 import os
 import subprocess
@@ -237,6 +238,21 @@ class TempmailTests(unittest.TestCase):
             for srv in (elsewhere, redirector):
                 srv.shutdown()
                 srv.server_close()
+
+    def test_first_run_asks_once_and_keeps_answers_private(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": tmp}, clear=True):
+            with (
+                mock.patch.object(client.sys, "stdin", io.StringIO("https://mail.example.com\n")),
+                mock.patch.object(client.getpass, "getpass", return_value="tok"),
+            ):
+                client.first_run()
+            cfg = Path(tmp) / "tempmail"
+            self.assertEqual((cfg / "url").read_text(), "https://mail.example.com")
+            self.assertEqual((cfg / "token").read_text(), "tok")
+            self.assertEqual((cfg / "token").stat().st_mode & 0o077, 0)
+            with mock.patch.object(client.getpass, "getpass", side_effect=AssertionError("asked twice")):
+                client.first_run()
+            self.assertEqual(client.api_url(), "https://mail.example.com")
 
     def test_cli_end_to_end_and_exit_codes(self) -> None:
         state = MockUpstreamState()

@@ -12,7 +12,18 @@ import time
 import urllib.error
 import urllib.parse
 
-from .client import UpstreamError, api, die, fetch_raw, normalize_local, read_last, remember, req, try_fetch_raw
+from .client import (
+    UpstreamError,
+    api,
+    die,
+    fetch_raw,
+    first_run,
+    normalize_local,
+    read_last,
+    remember,
+    req,
+    try_fetch_raw,
+)
 from .parse import clean, parse, sender_ok
 from .web import serve_ui
 
@@ -162,6 +173,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--no-open", action="store_true", help="ui: print URL without opening browser")
     args = ap.parse_args(a)
     expect = (args.expect or "").lower().lstrip("@") or None
+    if sys.stdin.isatty() and sys.stderr.isatty():
+        first_run()
 
     if cmd == "ui":
         serve_ui(args.arg, port=args.port, no_open=args.no_open)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import getpass
 import json
 import os
 import re
@@ -150,16 +151,35 @@ def api(path: str, method: str = "GET", body: dict | None = None):
         die(e.message)
 
 
+def write_private(name: str, text: str) -> None:
+    """Write a file in the config dir readable only by this user."""
+    cfg = config_dir()
+    cfg.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(cfg / name, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def first_run() -> None:
+    """Ask once for whichever of the backend URL and token is not configured, and keep it."""
+    for name, secret in (("url", False), ("token", True)):
+        if os.environ.get("TEMPMAIL_" + name.upper(), "").strip() or (config_dir() / name).is_file():
+            continue
+        prompt = f"tempmail {name}: "
+        if secret:
+            value = getpass.getpass(prompt)
+        else:
+            print(prompt, end="", file=sys.stderr, flush=True)
+            value = sys.stdin.readline()
+        if value.strip():
+            write_private(name, value.strip())
+
+
 def remember(local: str) -> None:
     """Persist the most recently created local part for `tempmail wait`."""
     clean_local = normalize_local(local)
-    if not clean_local:
-        return
-    cfg = config_dir()
-    cfg.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(last_file(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(clean_local)
+    if clean_local:
+        write_private("last", clean_local)
 
 
 def read_last() -> str | None:
