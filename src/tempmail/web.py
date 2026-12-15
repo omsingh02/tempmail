@@ -20,6 +20,9 @@ from .client import UpstreamError, api_url, die, normalize_local, read_last, rem
 from .parse import clean, parse
 from .sanitize import sanitize_email_html
 
+CACHE_BYTES = 32 << 20  # parsed-mail cache budget
+RAW_MAX = 1 << 17  # the Raw tab shows only this much of a message
+
 
 @cache
 def load_static(name: str) -> bytes:
@@ -28,12 +31,13 @@ def load_static(name: str) -> bytes:
 
 
 class MailStore:
-    """In-memory bounded cache of parsed messages backed by a worker pool."""
+    """In-memory byte-bounded cache of parsed messages backed by a worker pool."""
 
-    def __init__(self, max_cache: int = 500) -> None:
+    def __init__(self, max_bytes: int = CACHE_BYTES) -> None:
         self._lock = threading.Lock()
-        self._cache: dict[int, dict] = {}
-        self._max_cache = max_cache
+        self._cache: dict[int, tuple[dict, int]] = {}
+        self._bytes = 0
+        self._max_bytes = max_bytes
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
 
     def get_parsed(self, mid: int) -> dict:
@@ -41,7 +45,7 @@ class MailStore:
         with self._lock:
             hit = self._cache.get(key)
         if hit is not None:
-            return hit
+            return hit[0]
         raw = try_fetch_raw(key)
         parsed = parse(raw)
         entry = {
@@ -51,17 +55,23 @@ class MailStore:
             "date": parsed["date"],
             "subject": parsed["subject"],
             "text": parsed["text"],
-            "raw_text": parsed["raw_text"],
+            "raw_text": parsed["raw_text"][:RAW_MAX],
+            "size": len(raw),
             "has_html": bool(parsed["html"]),
             "safe_html": sanitize_email_html(parsed["html"]) if parsed["html"] else "",
             "attachments": parsed["attachments"],
             "codes": parsed["codes"],
             "links": parsed["links"],
         }
+        n = len(entry["text"]) + len(entry["raw_text"]) + len(entry["safe_html"])
         with self._lock:
-            if len(self._cache) >= self._max_cache:
-                self._cache.pop(next(iter(self._cache)))
-            self._cache[key] = entry
+            if key in self._cache:
+                self._bytes -= self._cache.pop(key)[1]
+            while self._cache and self._bytes + n > self._max_bytes:
+                self._bytes -= self._cache.pop(next(iter(self._cache)))[1]
+            if n <= self._max_bytes:
+                self._cache[key] = (entry, n)
+                self._bytes += n
         return entry
 
     def list_messages(self, local: str) -> list[dict]:
@@ -191,10 +201,6 @@ def make_handler(store: MailStore, server_port: int):
                     mid = int(m.group(1))
                     detail = dict(store.get_parsed(mid))
                     detail.pop("safe_html", None)
-                    meta = [x for x in (try_api("/v1/messages") or []) if x.get("id") == mid]
-                    if meta:
-                        detail["ts"] = meta[0].get("ts")
-                        detail["size"] = meta[0].get("size")
                     return self._send_json(200, detail)
                 m_html = re.fullmatch(r"/api/messages/(\d+)/html", path)
                 if m_html:

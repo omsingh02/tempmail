@@ -291,7 +291,8 @@
     state.selectedMsgId = mid;
     renderMessages();
     try {
-      state.detail = await apiFetch(`/api/messages/${encodeURIComponent(mid)}`);
+      const meta = state.messages.find((m) => m.id === mid);
+      state.detail = { ...meta, ...(await apiFetch(`/api/messages/${encodeURIComponent(mid)}`)) };
       renderReader();
     } catch (err) {
       statusText.textContent = err.message;

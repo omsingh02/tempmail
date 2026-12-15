@@ -41,6 +41,7 @@ class MockUpstreamState:
         self.raw_by_id: dict[int, bytes] = {}
         self.deleted: list[str] = []
         self.ids_only = False  # stream events carry no mail, so the client must fetch it
+        self.paths: list[str] = []  # every upstream GET, as requested
         self.raw_failures = 0  # next N raw fetches answer 503
 
 
@@ -62,6 +63,7 @@ def start_mock_upstream(state: MockUpstreamState):
         def do_GET(self) -> None:
             if self.headers.get("Authorization") != "Bearer test-token":
                 return self._send_json(401, {"error": "unauthorized"})
+            state.paths.append(self.path)
             u = urllib.parse.urlsplit(self.path)
             qs = urllib.parse.parse_qs(u.query)
             if u.path == "/v1/addresses":
@@ -358,6 +360,20 @@ class TempmailTests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_mail_cache_is_bounded_by_bytes(self) -> None:
+        big = _make_sample_email("a@b.test", "s", "x" * 50_000, "<p>x</p>", attachment=("a.txt", b"z" * 4_000_000))
+        store = web.MailStore(max_bytes=300_000)
+        try:
+            with mock.patch.object(web, "try_fetch_raw", return_value=big):
+                for i in range(1, 20):
+                    entry = store.get_parsed(i)
+            self.assertLessEqual(store._bytes, 300_000)
+            self.assertLess(len(store._cache), 19)
+            self.assertLessEqual(len(entry["raw_text"]), web.RAW_MAX)
+            self.assertEqual(entry["size"], len(big))
+        finally:
+            store.close()
+
     def test_web_ui_routes_csp_and_origin_checks(self) -> None:
         state = MockUpstreamState()
         mail_raw = _make_sample_email(
@@ -398,6 +414,10 @@ class TempmailTests(unittest.TestCase):
                         msgs = json.loads(r.read())
                         self.assertEqual(len(msgs), 1)
                         self.assertEqual(msgs[0]["codes"], ["246810"])
+
+                    with urllib.request.urlopen(f"{base}/api/messages/1") as r:
+                        self.assertEqual(json.loads(r.read())["size"], len(mail_raw))
+                    self.assertNotIn("/v1/messages", state.paths)  # detail must not list every message upstream
 
                     with urllib.request.urlopen(f"{base}/api/messages/1/html") as r:
                         self.assertIn("sandbox allow-popups", r.headers["Content-Security-Policy"])
