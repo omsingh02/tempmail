@@ -12,7 +12,7 @@ import time
 import urllib.error
 import urllib.parse
 
-from .client import api, die, fetch_raw, normalize_local, read_last, remember, req
+from .client import UpstreamError, api, die, fetch_raw, normalize_local, read_last, remember, req, try_fetch_raw
 from .parse import clean, parse, sender_ok
 from .web import serve_ui
 
@@ -53,7 +53,7 @@ def copy(text: str) -> bool:
 
 def handle(m: dict, expect: str | None) -> str | None:
     """Parse an incoming message event and copy the first extracted code or link."""
-    raw = base64.b64decode(m["raw"]) if "raw" in m else fetch_raw(m["id"])
+    raw = base64.b64decode(m["raw"]) if "raw" in m else try_fetch_raw(m["id"])
     p = parse(raw)
     print(f"from    {p['from']}\nsubject {p['subject']}", file=sys.stderr)
     if not sender_ok(p["from"], expect):
@@ -75,11 +75,15 @@ def handle(m: dict, expect: str | None) -> str | None:
 def watch(local: str, expect: str | None, timeout: int, since: int = 0) -> str | None:
     """Stream SSE events for local until a matching code/link arrives or timeout expires."""
     deadline = time.time() + timeout if timeout else None
-    last = since
+    last, delay = since, 2.0
     while True:
-        wait_timeout = min(60.0, max(1.0, deadline - time.time())) if deadline else 60.0
+        left = deadline - time.time() if deadline else 60.0
+        if left <= 0:
+            return None
+        why = None
         try:
-            with req(f"/v1/stream?address={urllib.parse.quote(local)}&since={last}", timeout=wait_timeout) as r:
+            with req(f"/v1/stream?address={urllib.parse.quote(local)}&since={last}", timeout=min(60.0, left)) as r:
+                delay = 2.0
                 ev, data = None, []
                 for line in r:
                     if deadline and time.time() > deadline:
@@ -91,21 +95,41 @@ def watch(local: str, expect: str | None, timeout: int, since: int = 0) -> str |
                         data.append(text_line[5:].strip())
                     elif not text_line:
                         if ev == "message" and data:
-                            m = json.loads("".join(data))
-                            if isinstance(m, dict) and "id" in m:
-                                last = max(last, int(m["id"]))
-                                hit = handle(m, expect)
-                                if hit:
-                                    return hit
+                            hit, last = on_message("".join(data), expect, last)
+                            if hit:
+                                return hit
                         ev, data = None, []
         except urllib.error.HTTPError as e:
-            if e.code in (401, 403, 404, 429):
-                die(f"stream refused: {e.code}")
-        except (OSError, ValueError):
+            if e.code != 429 and e.code < 500:
+                die(f"stream refused: {e.code} {e.msg}")
+            why = f"upstream {e.code}"
+        except TimeoutError:
             pass
-        if deadline and time.time() > deadline:
-            return None
-        time.sleep(min(2.0, max(0.0, deadline - time.time())) if deadline else 2.0)
+        except (OSError, UpstreamError) as e:
+            why = str(e)
+        if why:
+            print(f"({why}; retrying in {delay:.0f}s)", file=sys.stderr)
+        time.sleep(min(delay, left) if deadline else delay)
+        if why:
+            delay = min(delay * 2, 30.0)
+
+
+def on_message(payload: str, expect: str | None, last: int) -> tuple[str | None, int]:
+    """Handle one SSE message; return (hit, new cursor). The cursor moves only once the mail is dealt with."""
+    try:
+        m = json.loads(payload)
+        mid = int(m["id"])
+    except (ValueError, KeyError, TypeError):
+        return None, last
+    try:
+        return handle(m, expect), max(last, mid)
+    except UpstreamError as e:
+        if e.code >= 500:
+            raise  # transient: reconnect and see this message again
+        print(f"skipped {mid}: {e.message}", file=sys.stderr)
+    except ValueError as e:
+        print(f"skipped {mid}: {e}", file=sys.stderr)
+    return None, max(last, mid)
 
 
 def finish(hit: str | None, raw_mode: bool) -> None:

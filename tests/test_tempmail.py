@@ -17,7 +17,7 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from tempmail import client, parse, sanitize, web
+from tempmail import cli, client, parse, sanitize, web
 
 
 def _make_sample_email(sender: str, subject: str, plain: str, html_body: str, attachment: tuple[str, bytes] | None = None) -> bytes:
@@ -40,6 +40,8 @@ class MockUpstreamState:
         self.messages: list[dict] = []
         self.raw_by_id: dict[int, bytes] = {}
         self.deleted: list[str] = []
+        self.ids_only = False  # stream events carry no mail, so the client must fetch it
+        self.raw_failures = 0  # next N raw fetches answer 503
 
 
 def start_mock_upstream(state: MockUpstreamState):
@@ -75,6 +77,9 @@ def start_mock_upstream(state: MockUpstreamState):
                 mid = int(u.path.split("/")[3])
                 if mid not in state.raw_by_id:
                     return self._send_json(404, {"error": "missing"})
+                if state.raw_failures > 0:
+                    state.raw_failures -= 1
+                    return self._send_json(503, {"error": "busy"})
                 raw = state.raw_by_id[mid]
                 self.send_response(200)
                 self.send_header("Content-Type", "message/rfc822")
@@ -88,10 +93,9 @@ def start_mock_upstream(state: MockUpstreamState):
                 payload_chunks = []
                 for m in state.messages:
                     if m["local"] == addr and m["id"] > since:
-                        evt = {
-                            "id": m["id"],
-                            "raw": base64.b64encode(state.raw_by_id[m["id"]]).decode("ascii"),
-                        }
+                        evt = {"id": m["id"]}
+                        if not state.ids_only:
+                            evt["raw"] = base64.b64encode(state.raw_by_id[m["id"]]).decode("ascii")
                         payload_chunks.append(f"event: message\ndata: {json.dumps(evt)}\n\n".encode())
                 body = b"".join(payload_chunks)
                 self.send_response(200)
@@ -320,15 +324,36 @@ class TempmailTests(unittest.TestCase):
                 self.assertEqual(no_url_proc.returncode, 1)
                 self.assertIn("no API URL", no_url_proc.stderr)
 
-                # Wait on empty inbox exits 124 on timeout
-                timeout_proc = subprocess.run(
-                    [sys.executable, "-m", "tempmail", "empty", "-t", "1"],
-                    check=False,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(timeout_proc.returncode, 124)
+                # Waiting on an empty inbox exits 124, with or without --new
+                subprocess.run([sys.executable, "-m", "tempmail", "empty", "-a"], env=env, capture_output=True, check=True)
+                for extra in ([], ["--new"]):
+                    timeout_proc = subprocess.run(
+                        [sys.executable, "-m", "tempmail", "wait", "-t", "1", *extra],
+                        check=False,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(timeout_proc.returncode, 124, timeout_proc.stderr)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_watcher_keeps_going_when_upstream_hiccups(self) -> None:
+        state = MockUpstreamState()
+        good = _make_sample_email("noreply@example.com", "OTP", "Your code is 222222", "<p>x</p>")
+        state.messages = [{"id": 4, "local": "w-1"}, {"id": 5, "local": "w-1"}]
+        state.raw_by_id = {5: good}  # 4 is gone: 404, skipped; 5 fails twice with 503 first
+        state.ids_only, state.raw_failures = True, 2
+        srv = start_mock_upstream(state)
+        try:
+            env = {"TEMPMAIL_URL": f"http://127.0.0.1:{srv.server_address[1]}", "TEMPMAIL_TOKEN": "test-token"}
+            with (
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch.object(cli.time, "sleep"),
+                mock.patch.object(cli, "copy", return_value=True),
+            ):
+                self.assertEqual(cli.watch("w-1", None, 30), "222222")
         finally:
             srv.shutdown()
             srv.server_close()
