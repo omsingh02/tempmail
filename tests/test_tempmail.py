@@ -157,6 +157,10 @@ class TempmailTests(unittest.TestCase):
         self.assertEqual(parse.clean("Hi\u202e\x07 there"), "Hi there")
         self.assertTrue(parse.sender_ok("GitHub <noreply@mail.github.com>", "github.com"))
         self.assertFalse(parse.sender_ok("Phish <a@notgithub.com>", "github.com"))
+        self.assertFalse(parse.sender_ok('"security@github.com" <a@evil.test>', "github.com"))
+        self.assertFalse(parse.sender_ok("ok@github.com, a@evil.test", "github.com"))
+        self.assertFalse(parse.sender_ok("github.com", "github.com"))
+        self.assertTrue(parse.sender_ok("x@GitHub.com", "@GitHub.com"))
 
     def test_hostile_html_is_scanned_in_linear_time(self) -> None:
         for bomb in ('<a href="http://x' * 4000, "<a " * 20000, "<" * 60000, "<script " * 8000):

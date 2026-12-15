@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import email
 import email.policy
+import email.utils
 import html.parser
 import re
 import time
@@ -193,9 +194,9 @@ def parse(raw: bytes) -> dict:
 
 
 def sender_ok(sender: str, expect: str | None) -> bool:
-    """Check whether sender's email domain matches or is a subdomain of expect."""
+    """Check that every From address is on expect's domain or a subdomain of it."""
     if not expect:
         return True
-    m = re.search(r"@([\w.-]+)", sender or "")
-    host = m.group(1).lower() if m else ""
-    return host == expect or host.endswith("." + expect)
+    expect = expect.lower().lstrip("@")
+    hosts = [a.rpartition("@")[2].lower() if "@" in a else "" for _, a in email.utils.getaddresses([sender or ""])]
+    return bool(hosts) and all(h == expect or h.endswith("." + expect) for h in hosts)
