@@ -421,9 +421,13 @@ class TempmailTests(unittest.TestCase):
 
                     with urllib.request.urlopen(f"{base}/api/messages/1/html") as r:
                         self.assertIn("sandbox allow-popups", r.headers["Content-Security-Policy"])
+                        self.assertNotIn("https:", r.headers["Content-Security-Policy"])
                         body = r.read().decode("utf-8")
                         self.assertNotIn("<script", body)
                         self.assertIn('href="https://example.com/verify"', body)
+
+                    with urllib.request.urlopen(f"{base}/api/messages/1/html?images=1") as r:
+                        self.assertIn("img-src https:", r.headers["Content-Security-Policy"])
 
                     # Cross-site POST rejected
                     bad_req = urllib.request.Request(

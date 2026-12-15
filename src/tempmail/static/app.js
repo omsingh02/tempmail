@@ -6,6 +6,7 @@
     selectedMsgId: null,
     detail: null,
     view: 'html',
+    images: false,
     pendingDelete: null,
   };
 
@@ -32,6 +33,7 @@
   const tabText = el('tab-text');
   const tabRaw = el('tab-raw');
   const copyBodyBtn = el('copy-body-btn');
+  const imagesBtn = el('images-btn');
   const live = el('live');
 
   const newDialog = el('new-dialog');
@@ -222,6 +224,7 @@
     if (state.view === 'html' && !d.has_html) state.view = 'text';
 
     tabHtml.disabled = !d.has_html;
+    imagesBtn.hidden = state.view !== 'html' || state.images;
     tabHtml.setAttribute('aria-pressed', String(state.view === 'html'));
     tabText.setAttribute('aria-pressed', String(state.view === 'text'));
     tabRaw.setAttribute('aria-pressed', String(state.view === 'raw'));
@@ -229,7 +232,7 @@
     if (state.view === 'html') {
       textPre.hidden = true;
       htmlFrame.hidden = false;
-      const target = `/api/messages/${encodeURIComponent(d.id)}/html`;
+      const target = `/api/messages/${encodeURIComponent(d.id)}/html${state.images ? '?images=1' : ''}`;
       if (htmlFrame.getAttribute('src') !== target) htmlFrame.setAttribute('src', target);
     } else {
       htmlFrame.hidden = true;
@@ -284,6 +287,7 @@
     extractBar.replaceChildren(...chips);
 
     state.view = d.has_html ? 'html' : 'text';
+    state.images = false;
     renderBody();
   }
 
@@ -368,6 +372,7 @@
   tabHtml.addEventListener('click', () => { state.view = 'html'; renderBody(); });
   tabText.addEventListener('click', () => { state.view = 'text'; renderBody(); });
   tabRaw.addEventListener('click', () => { state.view = 'raw'; renderBody(); });
+  imagesBtn.addEventListener('click', () => { state.images = true; renderBody(); });
   copyBodyBtn.addEventListener('click', () => {
     if (state.detail) copyText(state.detail.text || '', 'message text');
   });

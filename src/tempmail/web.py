@@ -120,10 +120,13 @@ def make_handler(store: MailStore, server_port: int):
         "form-action 'self'; require-trusted-types-for 'script'"
     )
     mail_csp = (
-        "sandbox allow-popups allow-popups-to-escape-sandbox; "
-        "default-src 'none'; style-src 'unsafe-inline'; "
-        "img-src https: http: data:; font-src https: http: data:; frame-ancestors 'self'"
+        "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; "
+        "style-src 'unsafe-inline'; frame-ancestors 'self'; "
     )
+    remote = "https: http: data:"
+    # Remote images and fonts tell the sender you opened the mail, so they load only on request.
+    mail_csp_images = mail_csp + f"img-src {remote}; font-src {remote}"
+    mail_csp = mail_csp + "img-src data:"
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -131,25 +134,25 @@ def make_handler(store: MailStore, server_port: int):
         def log_message(self, fmt, *args) -> None:
             pass
 
-        def _send_security_headers(self, framed: bool = False) -> None:
+        def _send_security_headers(self, framed: bool = False, images: bool = False) -> None:
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Cross-Origin-Resource-Policy", "same-origin")
             self.send_header("Cache-Control", "no-store")
             if framed:
-                self.send_header("Content-Security-Policy", mail_csp)
+                self.send_header("Content-Security-Policy", mail_csp_images if images else mail_csp)
                 self.send_header("X-Frame-Options", "SAMEORIGIN")
             else:
                 self.send_header("Content-Security-Policy", app_csp)
                 self.send_header("X-Frame-Options", "DENY")
                 self.send_header("Cross-Origin-Opener-Policy", "same-origin")
 
-        def _send_bytes(self, status: int, ctype: str, data: bytes, framed: bool = False) -> None:
+        def _send_bytes(self, status: int, ctype: str, data: bytes, framed: bool = False, images: bool = False) -> None:
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Vary", "Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site")
-            self._send_security_headers(framed=framed)
+            self._send_security_headers(framed=framed, images=images)
             self.end_headers()
             self.wfile.write(data)
 
@@ -208,7 +211,11 @@ def make_handler(store: MailStore, server_port: int):
                     if not entry["has_html"]:
                         return self._send_bytes(404, "text/plain; charset=utf-8", b"no html body", framed=True)
                     return self._send_bytes(
-                        200, "text/html; charset=utf-8", entry["safe_html"].encode("utf-8"), framed=True
+                        200,
+                        "text/html; charset=utf-8",
+                        entry["safe_html"].encode("utf-8"),
+                        framed=True,
+                        images=qs.get("images") == ["1"],
                     )
                 return self._send_json(404, {"error": "not found"})
             except UpstreamError as e:
