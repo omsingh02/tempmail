@@ -4,56 +4,56 @@
 
 <h1 align="center">tempmail</h1>
 <p align="center">
-  <b>Zero-dependency disposable mail CLI, SSE OTP/link watcher, and sandboxed local web reader.</b>
+  <b>Type one word. Get an inbox. The code lands on your clipboard.</b>
 </p>
 
 ---
 
-`tempmail` creates a temporary address against a bearer-authenticated REST/SSE backend (`TEMPMAIL_URL`), streams incoming mail over `/v1/stream`, extracts OTP codes or confirmation links, copies the hit to your clipboard, and includes a loopback web reader with strict CSP and allowlisted HTML email sanitization.
+```console
+$ tempmail github -e github.com
+github-4821@mail.example.com   (copied)
+waiting...
+from    GitHub <noreply@github.com>
+subject Your verification code
+code    482913
+copied
+```
 
-> **Backend requirement:** Expects a compatible API server URL in `TEMPMAIL_URL` (or `$XDG_CONFIG_HOME/tempmail/url`) and a bearer token in `TEMPMAIL_TOKEN` (or `$XDG_CONFIG_HOME/tempmail/token`).
+Paste the address into the signup form, paste the code when it asks. No inbox tab, no waiting, no spam afterwards.
+
+- **One command.** Makes the address, waits for the mail, copies the code or the confirmation link.
+- **Nothing to install but Python.** Zero dependencies, about 1,200 lines you can read in an evening.
+- **Safe by default.** Mail is shown sandboxed with remote images blocked, so opening it can't tell the sender you did. Your token only ever goes to the host you configured.
+- **Scriptable.** `--raw` prints only the hit; exit code is `0` got it, `1` error, `124` timeout.
 
 ## Install
 
-Zero runtime dependencies (Python 3.10+ stdlib only):
-
 ```sh
-pipx install git+https://github.com/omsingh02/tempmail
+uvx --from git+https://github.com/omsingh02/tempmail tempmail   # try it
+pipx install git+https://github.com/omsingh02/tempmail          # keep it
 ```
 
-Or from a local clone:
+The first run asks for your backend URL and token (or set `TEMPMAIL_URL` and `TEMPMAIL_TOKEN`). Python 3.10+. Clipboard via `wl-copy`, `xclip`, `xsel`, `pbcopy` or `clip.exe`.
+
+## Use
 
 ```sh
-pip install .
+tempmail                          # new address, wait for the first code or link
+tempmail github -e github.com     # label it, only accept mail from github.com
+tempmail -a                       # just the address
+tempmail wait [local] [--new]     # keep waiting on the last (or a given) address
+tempmail ls | show ID | rm LOCAL  # list, read, delete
+tempmail ui                       # read your mail in a local web page
 ```
 
-Optional clipboard support uses `wl-copy`, `xclip`, `xsel`, `pbcopy`, or `clip.exe`.
+`-e` checks the From address, which senders can forge: it keeps stray mail out, it doesn't prove who sent it. Add SPF/DKIM checks on your backend if that matters.
 
-## Usage
+## Backend
 
-```sh
-# Create an address (copies it), wait for the first OTP or link, copy hit
-tempmail
-tempmail github -e github.com --ttl 3600
-
-# Create and exit immediately
-tempmail -a
-
-# Resume waiting on the last or specified address
-tempmail wait
-tempmail wait mylocal --new -t 120 --raw
-
-# Inspect, list, delete, or open the local web reader
-tempmail ls
-tempmail show 42
-tempmail rm mylocal
-tempmail ui
-```
-
-Exit codes: `0` on code/link extracted (or command completion), `1` on error, `124` on watch timeout.
+tempmail talks to a small HTTP API you host at `TEMPMAIL_URL` (`https://`, or `http://` for localhost only).
 
 <details>
-<summary>Expected backend API endpoints</summary>
+<summary>Endpoints</summary>
 
 Authenticated via `Authorization: Bearer <TEMPMAIL_TOKEN>`:
 
@@ -70,7 +70,7 @@ Authenticated via `Authorization: Bearer <TEMPMAIL_TOKEN>`:
 
 ```sh
 ruff check .
-PYTHONPATH=src pytest -v
+PYTHONPATH=src pytest
 ```
 
 ## License
