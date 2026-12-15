@@ -1,0 +1,355 @@
+from __future__ import annotations
+
+import base64
+import email.message
+import http.server
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+from tempmail import parse, sanitize, web
+
+
+def _make_sample_email(sender: str, subject: str, plain: str, html_body: str, attachment: tuple[str, bytes] | None = None) -> bytes:
+    msg = email.message.EmailMessage()
+    msg["From"] = sender
+    msg["To"] = "dev123@mail.example"
+    msg["Date"] = "Mon, 15 Dec 2026 07:00:00 +0000"
+    msg["Subject"] = subject
+    msg.set_content(plain)
+    msg.add_alternative(html_body, subtype="html")
+    if attachment:
+        fname, data = attachment
+        msg.add_attachment(data, maintype="text", subtype="plain", filename=fname)
+    return msg.as_bytes()
+
+
+class MockUpstreamState:
+    def __init__(self) -> None:
+        self.addresses: list[dict] = []
+        self.messages: list[dict] = []
+        self.raw_by_id: dict[int, bytes] = {}
+        self.deleted: list[str] = []
+
+
+def start_mock_upstream(state: MockUpstreamState):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args) -> None:
+            pass
+
+        def _send_json(self, status: int, obj: object) -> None:
+            raw = json.dumps(obj).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            if self.headers.get("Authorization") != "Bearer test-token":
+                return self._send_json(401, {"error": "unauthorized"})
+            u = urllib.parse.urlsplit(self.path)
+            qs = urllib.parse.parse_qs(u.query)
+            if u.path == "/v1/addresses":
+                return self._send_json(200, state.addresses)
+            if u.path == "/v1/messages":
+                addr = (qs.get("address") or [None])[0]
+                items = [m for m in state.messages if not addr or m.get("local") == addr]
+                return self._send_json(200, items)
+            if u.path == "/v1/messages/latest":
+                latest = state.messages[-1]["id"] if state.messages else 0
+                return self._send_json(200, {"id": latest})
+            if u.path.startswith("/v1/messages/") and u.path.endswith("/raw"):
+                mid = int(u.path.split("/")[3])
+                if mid not in state.raw_by_id:
+                    return self._send_json(404, {"error": "missing"})
+                raw = state.raw_by_id[mid]
+                self.send_response(200)
+                self.send_header("Content-Type", "message/rfc822")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            if u.path == "/v1/stream":
+                since = int((qs.get("since") or ["0"])[0])
+                addr = (qs.get("address") or [""])[0]
+                payload_chunks = []
+                for m in state.messages:
+                    if m["local"] == addr and m["id"] > since:
+                        evt = {
+                            "id": m["id"],
+                            "raw": base64.b64encode(state.raw_by_id[m["id"]]).decode("ascii"),
+                        }
+                        payload_chunks.append(f"event: message\ndata: {json.dumps(evt)}\n\n".encode())
+                body = b"".join(payload_chunks)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self._send_json(404, {"error": "not found"})
+
+        def do_POST(self) -> None:
+            if self.headers.get("Authorization") != "Bearer test-token":
+                return self._send_json(401, {"error": "unauthorized"})
+            length = int(self.headers.get("Content-Length") or "0")
+            body = json.loads(self.rfile.read(length) or b"{}")
+            local = f"{body.get('label') or 'box'}-1"
+            created = {
+                "local": local,
+                "address": f"{local}@mail.example",
+                "expect": body.get("expect"),
+                "messages": 0,
+                "expires": 4_000_000_000_000,
+            }
+            state.addresses.append(created)
+            self._send_json(201, created)
+
+        def do_DELETE(self) -> None:
+            if self.headers.get("Authorization") != "Bearer test-token":
+                return self._send_json(401, {"error": "unauthorized"})
+            local = urllib.parse.unquote(self.path.rsplit("/", 1)[-1])
+            state.deleted.append(local)
+            state.addresses = [a for a in state.addresses if a["local"] != local]
+            self._send_json(200, {"ok": True})
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    srv.daemon_threads = True
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    return srv
+
+
+class TempmailTests(unittest.TestCase):
+    def test_otp_link_and_sender_matching(self) -> None:
+        raw_text = (
+            "Order code: 999999\n"
+            "Postal code 110001\n"
+            "Your verification code is 482-913\n"
+            "Copyright 2026 Example Inc.\n"
+        )
+        self.assertEqual(parse.find_codes(raw_text), ["482913"])
+
+        bare_line_text = "Confirm your signup\n\n731904\n\nValid for 10 minutes."
+        self.assertEqual(parse.find_codes(bare_line_text), ["731904"])
+
+        htm = (
+            '<a href="https://example.com/unsubscribe?u=1">Unsubscribe</a>'
+            '<a href="https://example.com/logo.png">logo</a>'
+            '<a href="https://example.com/auth/verify?t=abc">Verify email</a>'
+        )
+        links = parse.find_links(htm, "")
+        self.assertEqual(links, [("https://example.com/auth/verify?t=abc", "Verify email")])
+
+        self.assertEqual(parse.clean("Hi\u202e\x07 there"), "Hi there")
+        self.assertTrue(parse.sender_ok("GitHub <noreply@mail.github.com>", "github.com"))
+        self.assertFalse(parse.sender_ok("Phish <a@notgithub.com>", "github.com"))
+
+    def test_html_sanitizer_strips_xss_and_preserves_safe_markup(self) -> None:
+        dirty = (
+            "<script>alert(1)</script>"
+            '<iframe src="https://evil.test"></iframe>'
+            '<style>p{color:red} body{background:expression(alert(1))}</style></style>'
+            '<p style="color: expression(1); background: java\x00script:1" onclick="alert(2)">Hello</p>'
+            '<a href="javascript:alert(3)">Bad link</a>'
+            '<a href="https://example.com/verify">Verify</a>'
+            '<img src="data:image/png;base64,iVBORw0KGgo=" alt="ok">'
+        )
+        out = sanitize.sanitize_email_html(dirty)
+        self.assertNotIn("<script", out)
+        self.assertNotIn("<iframe", out)
+        self.assertNotIn("onclick", out)
+        self.assertNotIn("javascript:", out)
+        self.assertNotIn("expression(", out)
+        self.assertIn('href="https://example.com/verify" target="_blank" rel="noopener noreferrer"', out)
+        self.assertIn('src="data:image/png;base64,iVBORw0KGgo="', out)
+
+    def test_cli_end_to_end_and_exit_codes(self) -> None:
+        state = MockUpstreamState()
+        wrong_raw = _make_sample_email("promo@other.test", "Promo", "Use code 111222", "<p>111222</p>")
+        good_raw = _make_sample_email(
+            "noreply@mail.github.com",
+            "GitHub OTP",
+            "Your code is 654321",
+            '<p>Code 654321</p><a href="https://github.com/verify?t=1">Verify</a>',
+            attachment=("info.txt", b"hello"),
+        )
+        state.messages = [
+            {"id": 10, "ts": 1000, "local": "gh-1", "from": "promo@other.test", "size": len(wrong_raw)},
+            {"id": 11, "ts": 2000, "local": "gh-1", "from": "noreply@mail.github.com", "size": len(good_raw)},
+        ]
+        state.raw_by_id = {10: wrong_raw, 11: good_raw}
+
+        srv = start_mock_upstream(state)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                env = {
+                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                    "HOME": tmp,
+                    "XDG_CONFIG_HOME": tmp,
+                    "TEMPMAIL_URL": f"http://127.0.0.1:{srv.server_address[1]}",
+                    "TEMPMAIL_TOKEN": "test-token",
+                    "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+                }
+
+                # New address + SSE match + filtered sender
+                proc = subprocess.run(
+                    [sys.executable, "-m", "tempmail", "gh", "-e", "github.com", "-t", "5", "--raw"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                lines = proc.stdout.strip().splitlines()
+                self.assertEqual(lines, ["gh-1@mail.example", "654321"])
+                last_path = Path(tmp) / "tempmail" / "last"
+                self.assertEqual(last_path.read_text(encoding="utf-8"), "gh-1")
+                self.assertEqual(last_path.stat().st_mode & 0o777, 0o600)
+
+                # ls, show, rm
+                ls_proc = subprocess.run(
+                    [sys.executable, "-m", "tempmail", "ls"], env=env, capture_output=True, text=True, check=True
+                )
+                self.assertIn("gh-1@mail.example", ls_proc.stdout)
+
+                show_proc = subprocess.run(
+                    [sys.executable, "-m", "tempmail", "show", "11"], env=env, capture_output=True, text=True, check=True
+                )
+                self.assertIn("GitHub OTP", show_proc.stdout)
+                self.assertIn("654321", show_proc.stdout)
+
+                subprocess.run(
+                    [sys.executable, "-m", "tempmail", "rm", "gh-1@mail.example"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(state.deleted, ["gh-1"])
+
+                # Missing token fails cleanly with exit code 1
+                no_tok_env = {k: v for k, v in env.items() if k != "TEMPMAIL_TOKEN"}
+                fail_proc = subprocess.run(
+                    [sys.executable, "-m", "tempmail", "ls"],
+                    check=False,
+                    env=no_tok_env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(fail_proc.returncode, 1)
+                self.assertIn("no token", fail_proc.stderr)
+
+                # Missing URL fails cleanly with exit code 1
+                no_url_env = {k: v for k, v in env.items() if k != "TEMPMAIL_URL"}
+                no_url_proc = subprocess.run(
+                    [sys.executable, "-m", "tempmail", "ls"],
+                    check=False,
+                    env=no_url_env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(no_url_proc.returncode, 1)
+                self.assertIn("no API URL", no_url_proc.stderr)
+
+                # Wait on empty inbox exits 124 on timeout
+                timeout_proc = subprocess.run(
+                    [sys.executable, "-m", "tempmail", "empty", "-t", "1"],
+                    check=False,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(timeout_proc.returncode, 124)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_web_ui_routes_csp_and_origin_checks(self) -> None:
+        state = MockUpstreamState()
+        mail_raw = _make_sample_email(
+            "noreply@example.com",
+            "Welcome",
+            "Code 246810",
+            '<script>evil()</script><p>Hi <a href="https://example.com/verify">Verify</a></p>',
+        )
+        state.addresses = [{"local": "ui-1", "address": "ui-1@mail.example", "expect": None, "messages": 1, "expires": 4_000_000_000_000}]
+        state.messages = [{"id": 1, "ts": 1000, "local": "ui-1", "from": "noreply@example.com", "size": len(mail_raw)}]
+        state.raw_by_id = {1: mail_raw}
+
+        upstream = start_mock_upstream(state)
+        store = web.MailStore()
+        ui_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *a, **kw: None)
+        ui_srv.daemon_threads = True
+        ui_port = ui_srv.server_address[1]
+        ui_srv.RequestHandlerClass = web.make_handler(store, ui_port)
+        ui_thread = threading.Thread(target=ui_srv.serve_forever, daemon=True)
+        ui_thread.start()
+
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                patched_env = {
+                    "XDG_CONFIG_HOME": tmp,
+                    "HOME": tmp,
+                    "TEMPMAIL_URL": f"http://127.0.0.1:{upstream.server_address[1]}",
+                    "TEMPMAIL_TOKEN": "test-token",
+                }
+                with mock.patch.dict(os.environ, patched_env, clear=True):
+                    base = f"http://127.0.0.1:{ui_port}"
+                    with urllib.request.urlopen(f"{base}/") as r:
+                        self.assertEqual(r.status, 200)
+                        self.assertIn("require-trusted-types-for 'script'", r.headers["Content-Security-Policy"])
+                        self.assertIn(b"<h1>tempmail</h1>", r.read())
+
+                    with urllib.request.urlopen(f"{base}/api/messages?address=ui-1") as r:
+                        msgs = json.loads(r.read())
+                        self.assertEqual(len(msgs), 1)
+                        self.assertEqual(msgs[0]["codes"], ["246810"])
+
+                    with urllib.request.urlopen(f"{base}/api/messages/1/html") as r:
+                        self.assertIn("sandbox allow-popups", r.headers["Content-Security-Policy"])
+                        body = r.read().decode("utf-8")
+                        self.assertNotIn("<script", body)
+                        self.assertIn('href="https://example.com/verify"', body)
+
+                    # Cross-site POST rejected
+                    bad_req = urllib.request.Request(
+                        f"{base}/api/addresses",
+                        data=b"{}",
+                        method="POST",
+                        headers={"Host": f"127.0.0.1:{ui_port}", "Sec-Fetch-Site": "cross-site"},
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(bad_req)
+                    self.assertEqual(ctx.exception.code, 403)
+
+                    # Bad Host header rejected (DNS rebinding guard)
+                    rebinding_req = urllib.request.Request(
+                        f"{base}/api/addresses",
+                        headers={"Host": "evil.example:80"},
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx2:
+                        urllib.request.urlopen(rebinding_req)
+                    self.assertEqual(ctx2.exception.code, 403)
+        finally:
+            ui_srv.shutdown()
+            ui_srv.server_close()
+            store.close()
+            upstream.shutdown()
+            upstream.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

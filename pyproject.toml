@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tempmail"
+version = "0.1.0"
+description = "Zero-dependency disposable mail CLI, SSE OTP/link watcher, and sandboxed local web reader"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [{ name = "Om Singh" }]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/omsingh02/tempmail"
+Repository = "https://github.com/omsingh02/tempmail"
+
+[project.scripts]
+tempmail = "tempmail.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+tempmail = ["static/*"]
+
+[tool.ruff]
+line-length = 120

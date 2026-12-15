@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>tempmail</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>tempmail</h1>
+      <span id="status-text" class="status-text">connecting...</span>
+    </div>
+    <div class="top-actions">
+      <button type="button" id="refresh-btn">Refresh</button>
+      <button type="button" id="new-btn" class="primary">New address</button>
+    </div>
+  </header>
+
+  <div class="shell">
+    <nav class="pane addr-pane" aria-label="Addresses">
+      <div class="pane-head">
+        <h2>Addresses</h2>
+        <span id="addr-count" class="count">0</span>
+      </div>
+      <ul id="addr-list" class="list"></ul>
+      <p id="addr-empty" class="empty" hidden>No live addresses.</p>
+    </nav>
+
+    <section class="pane msg-pane">
+      <div class="pane-head">
+        <h2 id="inbox-heading">Inbox</h2>
+        <span id="msg-count" class="count">0</span>
+      </div>
+      <ul id="msg-list" class="list"></ul>
+      <p id="msg-empty" class="empty">Select an address.</p>
+    </section>
+
+    <main class="pane reader-pane">
+      <div id="reader-empty" class="empty reader-placeholder">Select a message to read it.</div>
+      <article id="reader" hidden>
+        <div class="reader-head">
+          <h2 id="reader-subject"></h2>
+          <dl class="meta-grid">
+            <dt>From</dt><dd id="reader-from"></dd>
+            <dt>To</dt><dd id="reader-to"></dd>
+            <dt>Date</dt><dd id="reader-date"></dd>
+            <dt>Size</dt><dd id="reader-size"></dd>
+          </dl>
+          <div id="extract-bar" class="extract-bar" hidden></div>
+          <div class="view-bar">
+            <div class="tabs" role="group" aria-label="Body format">
+              <button type="button" id="tab-html" aria-pressed="true">HTML</button>
+              <button type="button" id="tab-text" aria-pressed="false">Text</button>
+              <button type="button" id="tab-raw" aria-pressed="false">Raw</button>
+            </div>
+            <button type="button" id="copy-body-btn">Copy text</button>
+          </div>
+        </div>
+        <div class="reader-body">
+          <iframe id="html-frame" class="mail-frame" sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" title="Email HTML body" hidden></iframe>
+          <pre id="text-pre" class="mail-pre" hidden></pre>
+        </div>
+      </article>
+    </main>
+  </div>
+
+  <dialog id="new-dialog" aria-labelledby="new-title">
+    <form id="new-form" method="dialog" class="dialog-box">
+      <h2 id="new-title">New address</h2>
+      <div class="field">
+        <label for="new-label">Label (optional local prefix)</label>
+        <input id="new-label" name="label" type="text" maxlength="32" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="new-expect">Expected sender domain (optional)</label>
+        <input id="new-expect" name="expect" type="text" maxlength="128" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="new-ttl">Lifetime</label>
+        <select id="new-ttl" name="ttl_s">
+          <option value="900">15 minutes</option>
+          <option value="3600" selected>1 hour</option>
+          <option value="21600">6 hours</option>
+          <option value="86400">24 hours</option>
+        </select>
+      </div>
+      <p id="new-err" class="form-err" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" id="new-cancel">Cancel</button>
+        <button type="submit" class="primary">Create</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="del-dialog" aria-labelledby="del-title">
+    <form id="del-form" method="dialog" class="dialog-box">
+      <h2 id="del-title">Delete address</h2>
+      <p id="del-prompt"></p>
+      <div class="dialog-actions">
+        <button type="button" id="del-cancel">Cancel</button>
+        <button type="submit" class="danger">Delete</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="live" class="visually-hidden" aria-live="polite"></div>
+</body>
+</html>
