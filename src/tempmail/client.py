@@ -43,6 +43,8 @@ def api_url() -> str:
     parsed = urllib.parse.urlsplit(raw)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise UpstreamError(400, f"invalid TEMPMAIL_URL: {raw}")
+    if parsed.scheme == "http" and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+        raise UpstreamError(400, f"not sending your token over plain http to {parsed.hostname}: use https")
     return raw
 
 
@@ -85,6 +87,16 @@ def token() -> str:
         raise  # unreachable; keeps type checkers happy
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib would resend the bearer token to wherever a redirect points."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, f"redirect to {newurl} refused: set TEMPMAIL_URL to it", headers, fp)
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
 def req(path: str, method: str = "GET", body: dict | None = None, timeout: float = 15):
     """Open an authenticated HTTP request against TEMPMAIL_URL."""
     url = api_url() + path
@@ -94,7 +106,7 @@ def req(path: str, method: str = "GET", body: dict | None = None, timeout: float
         data = json.dumps(body).encode("utf-8")
         headers["content-type"] = "application/json"
     request = urllib.request.Request(url, data=data, method=method, headers=headers)
-    return urllib.request.urlopen(request, timeout=timeout)
+    return _opener.open(request, timeout=timeout)
 
 
 def try_fetch_raw(mid: int | str) -> bytes:
@@ -115,7 +127,7 @@ def try_api(path: str, method: str = "GET", body: dict | None = None):
         with req(path, method, body) as r:
             return json.loads(r.read() or b"null")
     except urllib.error.HTTPError as e:
-        detail = e.read().decode(errors="replace")[:200]
+        detail = e.read().decode(errors="replace")[:200] or e.msg
         raise UpstreamError(e.code, f"{e.code}: {detail}") from e
     except OSError as e:
         raise UpstreamError(502, f"cannot reach upstream: {e}") from e

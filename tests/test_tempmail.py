@@ -17,7 +17,7 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from tempmail import parse, sanitize, web
+from tempmail import client, parse, sanitize, web
 
 
 def _make_sample_email(sender: str, subject: str, plain: str, html_body: str, attachment: tuple[str, bytes] | None = None) -> bytes:
@@ -187,6 +187,50 @@ class TempmailTests(unittest.TestCase):
         self.assertNotIn("expression(", out)
         self.assertIn('href="https://example.com/verify" target="_blank" rel="noopener noreferrer"', out)
         self.assertIn('src="data:image/png;base64,iVBORw0KGgo="', out)
+
+    def test_token_stays_with_the_configured_host(self) -> None:
+        seen: list[str | None] = []
+
+        class Elsewhere(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                seen.append(self.headers.get("Authorization"))
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"[]")
+
+        elsewhere = http.server.HTTPServer(("127.0.0.1", 0), Elsewhere)
+
+        class Redirector(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                self.send_response(302)
+                self.send_header("Location", f"http://localhost:{elsewhere.server_address[1]}/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        redirector = http.server.HTTPServer(("127.0.0.1", 0), Redirector)
+        for srv in (elsewhere, redirector):
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            env = {"TEMPMAIL_URL": f"http://127.0.0.1:{redirector.server_address[1]}", "TEMPMAIL_TOKEN": "secret"}
+            with mock.patch.dict(os.environ, env, clear=True), self.assertRaises(client.UpstreamError) as ctx:
+                client.try_api("/v1/addresses")
+            self.assertIn("redirect", ctx.exception.message)
+            self.assertEqual(seen, [])
+            plain = {**env, "TEMPMAIL_URL": "http://mail.example.com"}
+            with mock.patch.dict(os.environ, plain, clear=True), self.assertRaises(client.UpstreamError) as ctx:
+                client.api_url()
+            self.assertIn("https", ctx.exception.message)
+        finally:
+            for srv in (elsewhere, redirector):
+                srv.shutdown()
+                srv.server_close()
 
     def test_cli_end_to_end_and_exit_codes(self) -> None:
         state = MockUpstreamState()
