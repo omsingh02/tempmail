@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import email
 import email.policy
-import html
+import html.parser
 import re
 import time
 
+MAX_HTML = 1 << 20  # hostile mail must not cost more than this to scan
 _BAD = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 
 NOT_OTP = re.compile(
@@ -42,11 +43,59 @@ def clean(s: object) -> str:
     return " ".join(_BAD.sub(" ", str(s or "")).split())
 
 
+class _Scan(html.parser.HTMLParser):
+    """One linear pass over HTML: visible text plus (href, anchor text) pairs."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.text: list[str] = []
+        self.links: list[tuple[str, str]] = []
+        self._skip = False
+        self._href: str | None = None
+        self._anchor: list[str] = []
+
+    def _end_anchor(self) -> None:
+        if self._href:
+            self.links.append((self._href, clean("".join(self._anchor))))
+        self._href, self._anchor = None, []
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        if tag in ("script", "style", "head"):
+            self._skip = True
+        elif tag == "body":
+            self._skip = False
+        elif tag == "a":
+            self._end_anchor()
+            href = (dict(attrs).get("href") or "").strip()
+            if href[:8].lower().startswith(("http://", "https://")) and len(href.split()) == 1:
+                self._href = href
+        self.text.append("\n" if tag == "br" else " ")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("script", "style", "head"):
+            self._skip = False
+        elif tag == "a":
+            self._end_anchor()
+        self.text.append("\n" if tag in ("p", "div", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6") else " ")
+
+    def handle_data(self, data: str) -> None:
+        if not self._skip:
+            self.text.append(data)
+            if self._href:
+                self._anchor.append(data)
+
+
+def scan_html(h: str) -> _Scan:
+    s = _Scan()
+    s.feed(h or "")
+    s.close()
+    s._end_anchor()
+    return s
+
+
 def strip_html(h: str) -> str:
     """Convert HTML into rough plain text for fallback inspection and OTP matching."""
-    h = re.sub(r"<(script|style|head)[^>]*>[\s\S]*?</\1>", " ", h or "", flags=re.IGNORECASE)
-    h = re.sub(r"<(br|/p|/div|/h[1-6]|/tr|/li)\b[^>]*>", "\n", h, flags=re.IGNORECASE)
-    return html.unescape(re.sub(r"<[^>]+>", " ", h))
+    return "".join(scan_html(h).text)
 
 
 def find_codes(text: str) -> list[str]:
@@ -86,10 +135,8 @@ def score(url: str, anchor: str = "") -> int:
 def find_links(htm: str, text: str) -> list[tuple[str, str]]:
     """Extract and score likely verification links from HTML anchors and plain text."""
     found: dict[str, str] = {}
-    for u, a in re.findall(r"""<a\s[^>]*href=["'](https?://[^"']+)["'][^>]*>([\s\S]*?)</a>""", htm or "", re.IGNORECASE):
-        u = html.unescape(u).strip()
-        if not re.search(r"\s", u):
-            found.setdefault(u, clean(strip_html(a)))
+    for u, a in scan_html(htm).links:
+        found.setdefault(u, a)
     for u in re.findall(r"""https?://[^\s<>"'`{}|\\^]+""", text or ""):
         found.setdefault(u.rstrip(".,;:)]}"), "")
     ranked = sorted(((score(u, a), u, a) for u, a in found.items()), reverse=True)
@@ -114,7 +161,7 @@ def parse(raw: bytes) -> dict:
         except (KeyError, LookupError, TypeError, ValueError, UnicodeError):
             return ""
 
-    plain, htm = body("plain"), body("html")
+    plain, htm = body("plain"), body("html")[:MAX_HTML]
     text = plain or strip_html(htm)
     subject = _header(msg, "subject")
     attachments: list[dict] = []

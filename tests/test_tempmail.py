@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -156,6 +157,13 @@ class TempmailTests(unittest.TestCase):
         self.assertEqual(parse.clean("Hi\u202e\x07 there"), "Hi there")
         self.assertTrue(parse.sender_ok("GitHub <noreply@mail.github.com>", "github.com"))
         self.assertFalse(parse.sender_ok("Phish <a@notgithub.com>", "github.com"))
+
+    def test_hostile_html_is_scanned_in_linear_time(self) -> None:
+        for bomb in ('<a href="http://x' * 4000, "<a " * 20000, "<" * 60000, "<script " * 8000):
+            t0 = time.perf_counter()
+            parse.find_links(bomb, "")
+            parse.strip_html(bomb)
+            self.assertLess(time.perf_counter() - t0, 2, bomb[:12])
 
     def test_html_sanitizer_strips_xss_and_preserves_safe_markup(self) -> None:
         dirty = (
