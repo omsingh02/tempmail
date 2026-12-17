@@ -135,6 +135,8 @@ def try_api(path: str, method: str = "GET", body: dict | None = None):
         raise UpstreamError(e.code, f"{e.code}: {detail}") from e
     except OSError as e:
         raise UpstreamError(502, f"cannot reach upstream: {e}") from e
+    except ValueError as e:
+        raise UpstreamError(502, "upstream sent invalid JSON") from e
 
 
 def fetch_raw(mid: int | str) -> bytes:
