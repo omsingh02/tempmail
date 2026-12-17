@@ -24,7 +24,7 @@ Paste the address into the signup form, paste the code when it asks. No inbox ta
 - **One command.** Makes the address, waits for the mail, copies the code or the confirmation link.
 - **Nothing to install but Python.** Zero dependencies, about 1,200 lines you can read in an evening.
 - **Safe by default.** Mail is shown sandboxed with remote images blocked, so opening it can't tell the sender you did. Your token only ever goes to the host you configured.
-- **Scriptable.** `--raw` prints only the hit; exit code is `0` got it, `1` error, `124` timeout.
+- **Scriptable.** `-a` prints just the address, `wait --raw` just the code or link. Exit code `0` got it, `1` error, `124` timeout, `130` Ctrl-C.
 
 ## Install
 
@@ -33,7 +33,7 @@ uvx --from git+https://github.com/omsingh02/tempmail tempmail   # try it
 pipx install git+https://github.com/omsingh02/tempmail          # keep it
 ```
 
-The first run asks for your backend URL and token (or set `TEMPMAIL_URL` and `TEMPMAIL_TOKEN`). Python 3.10+. Clipboard via `wl-copy`, `xclip`, `xsel`, `pbcopy` or `clip.exe`.
+The first run asks for your backend URL and token once, checks them and remembers them (or set `TEMPMAIL_URL` and `TEMPMAIL_TOKEN`; `tempmail login` redoes it). Python 3.10+. Clipboard via `wl-copy`, `xclip`, `xsel`, `pbcopy` or `clip.exe`.
 
 ## Use
 
@@ -70,7 +70,7 @@ Authenticated via `Authorization: Bearer <TEMPMAIL_TOKEN>`:
 
 ```sh
 ruff check .
-PYTHONPATH=src pytest
+pytest
 ```
 
 ## License

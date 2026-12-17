@@ -21,5 +21,5 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: pip install pytest ruff .
       - run: ruff check .
-      - run: pytest -v
+      - run: pytest
       - run: tempmail --help >/dev/null
