@@ -154,6 +154,13 @@ def finish(hit: str | None, raw_mode: bool) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+    try:
+        run(argv)
+    except KeyboardInterrupt:
+        sys.exit(130)
+
+
+def run(argv: list[str] | None) -> None:
     a = list(sys.argv[1:] if argv is None else argv)
     cmd = a[0] if a and a[0] in ("wait", "ls", "show", "rm", "ui") else "new"
     if cmd != "new":
@@ -223,4 +230,4 @@ def main(argv: list[str] | None = None) -> None:
         finish(watch(r["local"], expect, args.timeout), args.raw)
     except KeyboardInterrupt:
         print(f"\nstopped; resume with: tempmail wait {r['local']}", file=sys.stderr)
-        sys.exit(0)
+        sys.exit(130)
