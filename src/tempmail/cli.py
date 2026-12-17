@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import http.client
 import json
 import shutil
 import subprocess
@@ -111,13 +112,13 @@ def watch(local: str, expect: str | None, timeout: int, since: int = 0) -> str |
                                 return hit
                         ev, data = None, []
         except urllib.error.HTTPError as e:
-            if e.code != 429 and e.code < 500:
+            if e.code not in (408, 429) and e.code < 500:
                 die(f"stream refused: {e.code} {e.msg}")
             why = f"upstream {e.code}"
         except TimeoutError:
             pass
-        except (OSError, UpstreamError) as e:
-            why = str(e)
+        except (OSError, http.client.HTTPException, UpstreamError) as e:
+            why = str(e) or type(e).__name__
         if why:
             print(f"({why}; retrying in {delay:.0f}s)", file=sys.stderr)
         time.sleep(min(delay, left) if deadline else delay)
