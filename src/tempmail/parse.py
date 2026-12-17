@@ -164,7 +164,7 @@ def parse(raw: bytes) -> dict:
             return ""
 
     plain, htm = body("plain"), body("html")[:MAX_HTML]
-    text = plain or strip_html(htm)
+    text = plain if plain.strip() else strip_html(htm)
     subject = _header(msg, "subject")
     attachments: list[dict] = []
     try:
