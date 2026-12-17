@@ -296,7 +296,9 @@
     renderMessages();
     try {
       const meta = state.messages.find((m) => m.id === mid);
-      state.detail = { ...meta, ...(await apiFetch(`/api/messages/${encodeURIComponent(mid)}`)) };
+      const detail = await apiFetch(`/api/messages/${encodeURIComponent(mid)}`);
+      if (state.selectedMsgId !== mid) return;
+      state.detail = { ...meta, ...detail };
       renderReader();
     } catch (err) {
       statusText.textContent = err.message;
@@ -346,7 +348,9 @@
     }
   }
 
+  let busy = false;
   async function refresh(initial = false) {
+    busy = true;
     try {
       const data = await apiFetch('/api/addresses');
       state.addresses = data.addresses || [];
@@ -364,6 +368,8 @@
       statusText.textContent = `Updated ${timeFmt.format(new Date())}`;
     } catch (err) {
       statusText.textContent = err.message;
+    } finally {
+      busy = false;
     }
   }
 
@@ -432,7 +438,7 @@
 
   refresh(true);
   setInterval(() => {
-    if (document.visibilityState === 'visible') refresh(false);
+    if (!busy && document.visibilityState === 'visible') refresh(false);
   }, 4000);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') refresh(false);
