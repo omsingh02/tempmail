@@ -68,7 +68,7 @@ class _Scan(html.parser.HTMLParser):
         elif tag == "a":
             self._end_anchor()
             href = (dict(attrs).get("href") or "").strip()
-            if href[:8].lower().startswith(("http://", "https://")) and len(href.split()) == 1:
+            if href[:8].lower().startswith(("http://", "https://")) and len(href.split()) == 1 and not _BAD.search(href):
                 self._href = href
         self.text.append("\n" if tag == "br" else " ")
 
@@ -139,7 +139,8 @@ def find_links(htm: str, text: str) -> list[tuple[str, str]]:
     for u, a in scan_html(htm).links:
         found.setdefault(u, a)
     for u in re.findall(r"""https?://[^\s<>"'`{}|\\^]+""", text or ""):
-        found.setdefault(u.rstrip(".,;:)]}"), "")
+        if not _BAD.search(u):
+            found.setdefault(u.rstrip(".,;:)]}"), "")
     ranked = sorted(((score(u, a), u, a) for u, a in found.items()), reverse=True)
     return [(u, a) for s, u, a in ranked if s > 0]
 
