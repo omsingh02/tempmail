@@ -16,9 +16,10 @@ import urllib.parse
 from .client import (
     UpstreamError,
     api,
+    configured,
     die,
     fetch_raw,
-    first_run,
+    login,
     normalize_local,
     read_last,
     remember,
@@ -37,6 +38,7 @@ DESCRIPTION = """tempmail: make a disposable address, wait for the code or link,
   tempmail show ID               print a message body
   tempmail rm LOCAL              delete an address and its mail
   tempmail ui [local]            browse addresses and mail in a local web UI
+  tempmail login                 save the backend URL and token (asked on first run)
 
 Config: TEMPMAIL_URL (or ~/.config/tempmail/url), TEMPMAIL_TOKEN (or ~/.config/tempmail/token)
 Exit: 0 got code/link, 1 error, 124 timeout.
@@ -156,13 +158,15 @@ def finish(hit: str | None, raw_mode: bool) -> None:
 def main(argv: list[str] | None = None) -> None:
     try:
         run(argv)
+    except UpstreamError as e:
+        die(e.message)
     except KeyboardInterrupt:
         sys.exit(130)
 
 
 def run(argv: list[str] | None) -> None:
     a = list(sys.argv[1:] if argv is None else argv)
-    cmd = a[0] if a and a[0] in ("wait", "ls", "show", "rm", "ui") else "new"
+    cmd = a[0] if a and a[0] in ("wait", "ls", "show", "rm", "ui", "login") else "new"
     if cmd != "new":
         a = a[1:]
     ap = argparse.ArgumentParser(
@@ -181,8 +185,10 @@ def run(argv: list[str] | None) -> None:
     ap.add_argument("--no-open", action="store_true", help="ui: print URL without opening browser")
     args = ap.parse_args(a)
     expect = (args.expect or "").lower().lstrip("@") or None
-    if sys.stdin.isatty() and sys.stderr.isatty():
-        first_run()
+    if cmd == "login" or (not configured() and sys.stdin.isatty() and sys.stderr.isatty()):
+        login()
+        if cmd == "login":
+            return
 
     if cmd == "ui":
         serve_ui(args.arg, port=args.port, no_open=args.no_open)

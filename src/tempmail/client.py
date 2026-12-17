@@ -43,7 +43,7 @@ def api_url() -> str:
             raw = ""
     raw = raw.rstrip("/")
     if not raw:
-        raise UpstreamError(400, "no API URL: set TEMPMAIL_URL or put it in ~/.config/tempmail/url")
+        raise UpstreamError(400, "no API URL: set TEMPMAIL_URL or run `tempmail login`")
     parsed = urllib.parse.urlsplit(raw)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise UpstreamError(400, f"invalid TEMPMAIL_URL: {raw}")
@@ -78,7 +78,7 @@ def read_token() -> str:
         except OSError:
             tok = ""
     if not tok:
-        raise UpstreamError(401, "no token: set TEMPMAIL_TOKEN or put it in ~/.config/tempmail/token")
+        raise UpstreamError(401, "no token: set TEMPMAIL_TOKEN or run `tempmail login`")
     return tok
 
 
@@ -131,6 +131,8 @@ def try_api(path: str, method: str = "GET", body: dict | None = None):
         with req(path, method, body) as r:
             return json.loads(r.read() or b"null")
     except urllib.error.HTTPError as e:
+        if e.code == 401:
+            raise UpstreamError(401, "token rejected: run `tempmail login`") from e
         detail = e.read().decode(errors="replace")[:200] or e.msg
         raise UpstreamError(e.code, f"{e.code}: {detail}") from e
     except OSError as e:
@@ -165,19 +167,25 @@ def write_private(name: str, text: str) -> None:
         fh.write(text)
 
 
-def first_run() -> None:
-    """Ask once for whichever of the backend URL and token is not configured, and keep it."""
-    for name, secret in (("url", False), ("token", True)):
-        if os.environ.get("TEMPMAIL_" + name.upper(), "").strip() or (config_dir() / name).is_file():
-            continue
-        prompt = f"tempmail {name}: "
-        if secret:
-            value = getpass.getpass(prompt)
-        else:
-            print(prompt, end="", file=sys.stderr, flush=True)
-            value = sys.stdin.readline()
-        if value.strip():
-            write_private(name, value.strip())
+def configured() -> bool:
+    """True when both the backend URL and the token are available."""
+    try:
+        api_url()
+        read_token()
+    except UpstreamError:
+        return False
+    return True
+
+
+def login() -> None:
+    """Ask for the backend URL and token, prove them against the backend, then keep them."""
+    print("backend url: ", end="", file=sys.stderr, flush=True)
+    os.environ["TEMPMAIL_URL"] = sys.stdin.readline().strip()
+    os.environ["TEMPMAIL_TOKEN"] = getpass.getpass("token: ").strip()
+    try_api("/v1/addresses")
+    write_private("url", api_url())
+    write_private("token", read_token())
+    print(f"saved to {config_dir()}", file=sys.stderr)
 
 
 def remember(local: str) -> None:

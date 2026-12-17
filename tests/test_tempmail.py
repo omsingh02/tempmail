@@ -239,20 +239,28 @@ class TempmailTests(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
-    def test_first_run_asks_once_and_keeps_answers_private(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": tmp}, clear=True):
-            with (
-                mock.patch.object(client.sys, "stdin", io.StringIO("https://mail.example.com\n")),
-                mock.patch.object(client.getpass, "getpass", return_value="tok"),
-            ):
-                client.first_run()
-            cfg = Path(tmp) / "tempmail"
-            self.assertEqual((cfg / "url").read_text(), "https://mail.example.com")
-            self.assertEqual((cfg / "token").read_text(), "tok")
-            self.assertEqual((cfg / "token").stat().st_mode & 0o077, 0)
-            with mock.patch.object(client.getpass, "getpass", side_effect=AssertionError("asked twice")):
-                client.first_run()
-            self.assertEqual(client.api_url(), "https://mail.example.com")
+    def test_login_proves_the_credentials_before_saving_them(self) -> None:
+        srv = start_mock_upstream(MockUpstreamState())
+        url = f"http://127.0.0.1:{srv.server_address[1]}"
+        try:
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": tmp}, clear=True):
+                cfg = Path(tmp) / "tempmail"
+                for token in ("wrong", "test-token"):
+                    with (
+                        mock.patch.object(client.sys, "stdin", io.StringIO(url + "\n")),
+                        mock.patch.object(client.getpass, "getpass", return_value=token),
+                    ):
+                        if token == "wrong":
+                            with self.assertRaises(client.UpstreamError):
+                                client.login()
+                            self.assertFalse(cfg.exists())
+                        else:
+                            client.login()
+                self.assertEqual((cfg / "token").read_text(), "test-token")
+                self.assertEqual((cfg / "token").stat().st_mode & 0o077, 0)
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
     def test_cli_end_to_end_and_exit_codes(self) -> None:
         state = MockUpstreamState()
