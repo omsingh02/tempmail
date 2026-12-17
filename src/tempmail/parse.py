@@ -61,7 +61,7 @@ class _Scan(html.parser.HTMLParser):
         self._href, self._anchor = None, []
 
     def handle_starttag(self, tag: str, attrs) -> None:
-        if tag in ("script", "style", "head"):
+        if tag in ("script", "style", "title"):
             self._skip = True
         elif tag == "body":
             self._skip = False
@@ -73,7 +73,7 @@ class _Scan(html.parser.HTMLParser):
         self.text.append("\n" if tag == "br" else " ")
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in ("script", "style", "head"):
+        if tag in ("script", "style", "title"):
             self._skip = False
         elif tag == "a":
             self._end_anchor()
