@@ -15,6 +15,9 @@ from pathlib import Path
 LOCAL_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
+MAX_RAW = 1 << 20  # bytes of a message we read; codes and links live at the top
+
+
 class UpstreamError(Exception):
     """Error surfaced from upstream API calls or local configuration."""
 
@@ -114,7 +117,7 @@ def try_fetch_raw(mid: int | str) -> bytes:
     """Fetch raw RFC 5322 message bytes or raise UpstreamError."""
     try:
         with req(f"/v1/messages/{mid}/raw") as r:
-            return r.read()
+            return r.read(MAX_RAW)
     except urllib.error.HTTPError as e:
         msg = "no such message" if e.code == 404 else f"{e.code}: could not fetch message"
         raise UpstreamError(e.code, msg) from e
