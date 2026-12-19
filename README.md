@@ -7,6 +7,8 @@
   <b>Type one word. Get an inbox. The code lands on your clipboard.</b>
 </p>
 
+> **This repo is archived.** [tempmail-watcher](https://github.com/omsingh02/tempmail-watcher) does the same one-command job and works out of the box with public providers, so there is no backend to host. It is the maintained one, and it is on PyPI. This repo stays up as read-only reference for the other design: it talks to your own small HTTP API, streams mail over SSE and shows messages in a sandboxed local web page.
+
 ---
 
 ```console
